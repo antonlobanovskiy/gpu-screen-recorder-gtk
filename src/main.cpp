@@ -9,6 +9,7 @@ extern "C" {
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
 #include <assert.h>
+#include <errno.h>
 #include <string>
 #include <unistd.h>
 #include <sys/wait.h>
@@ -48,6 +49,8 @@ typedef struct {
 } PageNavigationUserdata;
 
 static bool window_hidden = false;
+static bool start_hidden = false;
+static bool exit_requested = false;
 static GtkWidget *window;
 static SelectWindowUserdata select_window_userdata;
 static PageNavigationUserdata page_navigation_userdata;
@@ -107,6 +110,8 @@ static GtkWidget *show_recording_stopped_notification_button;
 static GtkWidget *show_recording_saved_notification_button;
 static GtkWidget *exclude_metadata_button;
 static GtkWidget *record_cursor_button;
+static GtkWidget *show_click_pulse_button;
+static GtkWidget *play_click_sound_button;
 static GtkWidget *restore_portal_session_button;
 static GtkGrid *audio_devices_grid;
 static GtkWidget *add_application_audio_button;
@@ -170,6 +175,100 @@ static AppIndicator *app_indicator;
 static gsr_global_shortcuts global_shortcuts;
 static bool global_shortcuts_initialized = false;
 static bool global_shortcuts_received = false;
+
+static std::string get_click_feedback_state_directory() {
+    const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+    if(!runtime_dir || runtime_dir[0] != '/')
+        return {};
+    return std::string(runtime_dir) + "/gpu-screen-recorder-click-feedback";
+}
+
+static const std::string& get_click_feedback_state_path() {
+    static const std::string state_path = []() {
+        const std::string state_directory = get_click_feedback_state_directory();
+        if(state_directory.empty())
+            return std::string();
+
+        struct timespec creation_time;
+        clock_gettime(CLOCK_REALTIME, &creation_time);
+        return state_directory + "/" +
+            std::to_string(getpid()) + "-" +
+            std::to_string(creation_time.tv_sec) + "-" +
+            std::to_string(creation_time.tv_nsec);
+    }();
+    return state_path;
+}
+
+static void remove_click_feedback_state() {
+    const std::string &state_path = get_click_feedback_state_path();
+    if(state_path.empty())
+        return;
+
+    if(unlink(state_path.c_str()) == -1 && errno != ENOENT)
+        fprintf(stderr, "Warning: Failed to remove click feedback state: %s\n", state_path.c_str());
+    unlink((state_path + ".tmp").c_str());
+}
+
+static bool prepare_click_feedback_state_directory(const std::string &state_directory) {
+    if(state_directory.empty()) {
+        fprintf(stderr, "Warning: XDG_RUNTIME_DIR is unavailable; click feedback is disabled\n");
+        return false;
+    }
+
+    if(mkdir(state_directory.c_str(), S_IRWXU) == -1 && errno != EEXIST) {
+        fprintf(stderr, "Warning: Failed to create click feedback state directory: %s\n", state_directory.c_str());
+        return false;
+    }
+
+    struct stat directory_stat;
+    if(lstat(state_directory.c_str(), &directory_stat) == -1 ||
+        !S_ISDIR(directory_stat.st_mode) || directory_stat.st_uid != getuid() ||
+        (directory_stat.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+        fprintf(stderr, "Warning: Click feedback state directory is not private: %s\n", state_directory.c_str());
+        return false;
+    }
+    return true;
+}
+
+static void update_click_feedback_state() {
+    const bool show_pulse = show_click_pulse_button && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_click_pulse_button));
+    const bool play_sound = play_click_sound_button && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(play_click_sound_button));
+    if(!recording || (!show_pulse && !play_sound)) {
+        remove_click_feedback_state();
+        return;
+    }
+
+    const std::string state_directory = get_click_feedback_state_directory();
+    if(!prepare_click_feedback_state_directory(state_directory))
+        return;
+
+    const std::string &state_path = get_click_feedback_state_path();
+    const std::string temporary_path = state_path + ".tmp";
+    const int state_fd = open(temporary_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+    if(state_fd == -1) {
+        fprintf(stderr, "Warning: Failed to create click feedback state: %s\n", temporary_path.c_str());
+        return;
+    }
+
+    FILE *file = fdopen(state_fd, "wb");
+    if(!file) {
+        fprintf(stderr, "Warning: Failed to create click feedback state: %s\n", temporary_path.c_str());
+        close(state_fd);
+        unlink(temporary_path.c_str());
+        return;
+    }
+
+    fprintf(file, "active=true\npaused=%s\npulse=%s\nsound=%s\nheartbeat=%lld\n",
+        paused ? "true" : "false",
+        show_pulse ? "true" : "false",
+        play_sound ? "true" : "false",
+        (long long)time(NULL));
+
+    if(fclose(file) != 0 || rename(temporary_path.c_str(), state_path.c_str()) != 0) {
+        fprintf(stderr, "Warning: Failed to update click feedback state: %s\n", state_path.c_str());
+        unlink(temporary_path.c_str());
+    }
+}
 
 struct AudioInput {
     std::string name;
@@ -425,6 +524,7 @@ static void start_stop_replay_systray_callback(GtkMenuItem*, gpointer userdata);
 static void save_replay_systray_callback(GtkMenuItem*, gpointer userdata);
 
 static void systray_exit_callback(GtkMenuItem*, gpointer) {
+    exit_requested = true;
     gtk_window_close(GTK_WINDOW(window));
 }
 
@@ -493,6 +593,10 @@ static GtkMenuShell* create_systray_menu(GtkApplication *app, SystrayPage systra
 
     switch(systray_page) {
         case SystrayPage::FRONT:
+            gtk_widget_set_visible(recording_menu_separator, true);
+            gtk_widget_set_visible(start_stop_recording_menu_item, true);
+            gtk_widget_set_visible(pause_recording_menu_item, true);
+            gtk_widget_set_sensitive(pause_recording_menu_item, false);
             break;
         case SystrayPage::STREAMING:
             gtk_widget_set_visible(recording_menu_separator, true);
@@ -935,6 +1039,8 @@ static void save_configs() {
     config.main_config.show_recording_saved_notifications = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_recording_saved_notification_button));
     config.main_config.exclude_metadata = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(exclude_metadata_button));
     config.main_config.record_cursor = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(record_cursor_button));
+    config.main_config.show_click_pulse = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_click_pulse_button));
+    config.main_config.play_click_sound = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(play_click_sound_button));
     config.main_config.hide_window_when_recording = gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(hide_window_when_recording_menu_item));
     config.main_config.restore_portal_session = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(restore_portal_session_button));
 
@@ -1417,22 +1523,20 @@ static bool show_pkexec_flatpak_error_if_needed() {
         if(!flatpak_is_installed_as_system()) {
             if(gsr_info.system_info.display_server == DisplayServer::WAYLAND) {
                 GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK,
-                    "GPU Screen Recorder needs to be installed system-wide to record your monitor on Wayland when not using the portal option. You can run this command to install GPU Screen recorder system-wide:\n"
-                    "flatpak install --system com.dec05eba.gpu_screen_recorder\n");
+                    "Direct monitor capture requires a system-wide GPU Screen Recorder Flatpak. Select Portal for unprivileged full-monitor capture, or install the application system-wide.");
                 set_dialog_selectable(dialog);
                 gtk_dialog_run(GTK_DIALOG(dialog));
                 gtk_widget_destroy(dialog);
             } else {
                 GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK,
-                    "GPU Screen Recorder needs to be installed system-wide to record your monitor on AMD/Intel when not using the portal option. You can run this command to install GPU Screen recorder system-wide:\n"
-                    "flatpak install --system com.dec05eba.gpu_screen_recorder\n"
-                    "Alternatively, record a single window which doesn't have this restriction.");
+                    "Direct monitor capture requires a system-wide GPU Screen Recorder Flatpak. Select a window instead, or install the application system-wide.");
                 set_dialog_selectable(dialog);
                 gtk_dialog_run(GTK_DIALOG(dialog));
                 gtk_widget_destroy(dialog);
             }
             return true;
         }
+
     }
     return false;
 }
@@ -1999,6 +2103,7 @@ static gboolean on_pause_unpause_button_click(GtkButton*, gpointer) {
         app_indicator_set_icon_full(app_indicator, get_tray_recording_icon_name(), "Recording");
         paused_time_offset_sec += (clock_get_monotonic_seconds() - pause_start_sec);
     }
+    update_click_feedback_state();
     return true;
 }
 
@@ -2028,6 +2133,7 @@ static gboolean on_start_recording_button_click(GtkButton *button, gpointer user
         gtk_menu_item_set_label(GTK_MENU_ITEM(pause_recording_menu_item), "Pause recording");
         gtk_widget_set_sensitive(pause_recording_menu_item, false);
         app_indicator_set_icon_full(app_indicator, get_tray_idle_icon_name(), "Idle");
+        update_click_feedback_state();
 
         if(exit_status == 10) {
             show_notification(app, "GPU Screen Recorder", "You need to have pkexec installed and have a polkit agent running to record your monitor", G_NOTIFICATION_PRIORITY_URGENT);
@@ -2159,6 +2265,7 @@ static gboolean on_start_recording_button_click(GtkButton *button, gpointer user
     }
 
     recording = true;
+    update_click_feedback_state();
 
     gtk_button_set_label(button, "Stop recording");
     gtk_widget_set_sensitive(GTK_WIDGET(record_back_button), false);
@@ -2365,6 +2472,20 @@ static void start_stop_streaming_menu_item_systray_callback(GtkMenuItem*, gpoint
 }
 
 static void start_stop_recording_systray_callback(GtkMenuItem*, gpointer userdata) {
+    if(!recording) {
+        if(!gtk_widget_get_sensitive(GTK_WIDGET(record_button))) {
+            show_window();
+            return;
+        }
+        if(show_pkexec_flatpak_error_if_needed())
+            return;
+        show_bugged_driver_warning();
+        register_global_shortcuts_once();
+        gtk_stack_set_visible_child(page_navigation_userdata.stack, page_navigation_userdata.recording_page);
+        app_indicator_set_menu(app_indicator, GTK_MENU(create_systray_menu(page_navigation_userdata.app, SystrayPage::RECORDING)));
+        if(gsr_info.system_info.display_server != DisplayServer::WAYLAND)
+            replace_grabbed_keys_depending_on_active_page();
+    }
     on_start_recording_button_click(start_recording_button, userdata);
 }
 
@@ -3402,6 +3523,22 @@ static GtkWidget* create_common_settings_page(GtkStack *stack, GtkApplication *a
     gtk_widget_set_halign(record_cursor_button, GTK_ALIGN_START);
     gtk_grid_attach(video_grid, record_cursor_button, 0, video_input_area_row++, 2, 1);
 
+    show_click_pulse_button = gtk_check_button_new_with_label("Show a subtle pulse when the mouse is clicked");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_click_pulse_button), true);
+    gtk_widget_set_halign(show_click_pulse_button, GTK_ALIGN_START);
+    gtk_grid_attach(video_grid, show_click_pulse_button, 0, video_input_area_row++, 2, 1);
+    g_signal_connect(show_click_pulse_button, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer){
+        update_click_feedback_state();
+    }), nullptr);
+
+    play_click_sound_button = gtk_check_button_new_with_label("Play a quiet click sound (recorded with desktop audio)");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(play_click_sound_button), false);
+    gtk_widget_set_halign(play_click_sound_button, GTK_ALIGN_START);
+    gtk_grid_attach(video_grid, play_click_sound_button, 0, video_input_area_row++, 2, 1);
+    g_signal_connect(play_click_sound_button, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer){
+        update_click_feedback_state();
+    }), nullptr);
+
     notifications_frame = GTK_FRAME(gtk_frame_new("Notifications"));
     gtk_grid_attach(grid, GTK_WIDGET(notifications_frame), 0, grid_row++, 2, 1);
 
@@ -3993,7 +4130,17 @@ static GtkWidget* create_streaming_page(GtkApplication *app, GtkStack *stack) {
     return GTK_WIDGET(grid);
 }
 
-static gboolean on_destroy_window(GtkWidget*, GdkEvent*, gpointer) {
+static gboolean on_delete_window(GtkWidget*, GdkEvent*, gpointer) {
+    if(exit_requested)
+        return false;
+
+    hide_window();
+    return true;
+}
+
+static void on_destroy_window(GtkWidget*, gpointer) {
+    recording = false;
+    remove_click_feedback_state();
     if(gpu_screen_recorder_process != -1) {
         kill(gpu_screen_recorder_process, SIGINT);
         int status;
@@ -4003,7 +4150,6 @@ static gboolean on_destroy_window(GtkWidget*, GdkEvent*, gpointer) {
         }
     }
     save_configs();
-    return true;
 }
 
 static void handle_child_process_death(gpointer userdata) {
@@ -4077,6 +4223,8 @@ static gboolean timer_timeout_handler(gpointer userdata) {
     handle_notification_timer(app);
     handle_child_process_death(userdata);
     handle_record_timer();
+    if(recording)
+        update_click_feedback_state();
     return G_SOURCE_CONTINUE;
 }
 
@@ -4220,6 +4368,8 @@ static void load_config() {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_recording_saved_notification_button), config.main_config.show_recording_saved_notifications);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(exclude_metadata_button), config.main_config.exclude_metadata);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(record_cursor_button), config.main_config.record_cursor);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_click_pulse_button), config.main_config.show_click_pulse);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(play_click_sound_button), config.main_config.play_click_sound);
     gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(hide_window_when_recording_menu_item), config.main_config.hide_window_when_recording);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(restore_portal_session_button), config.main_config.restore_portal_session);
 
@@ -4403,6 +4553,7 @@ static void activate(GtkApplication *app, gpointer) {
     window_title += gpu_vendor_to_name(gsr_info.gpu_info.vendor);
 
     window = gtk_application_window_new(app);
+    g_signal_connect(window, "delete-event", G_CALLBACK(on_delete_window), nullptr);
     g_signal_connect(window, "destroy", G_CALLBACK(on_destroy_window), nullptr);
     gtk_window_set_title(GTK_WINDOW(window), window_title.c_str());
     gtk_window_set_resizable(GTK_WINDOW(window), false);
@@ -4477,6 +4628,8 @@ static void activate(GtkApplication *app, gpointer) {
 
     gtk_widget_show_all(window);
     load_config();
+    if(start_hidden)
+        hide_window();
 
     if(gsr_info.system_info.display_server == DisplayServer::WAYLAND) {
         init_shortcuts_callback(false, nullptr);
@@ -4594,6 +4747,10 @@ int main(int argc, char **argv) {
 
     const bool use_old_ui_opt = argc >= 2 && strcmp(argv[1], "use-old-ui") == 0;
     const bool launched_by_daemon_opt = argc >= 2 && strcmp(argv[1], "gsr-ui") == 0;
+    for(int i = 1; i < argc; ++i) {
+        if(strcmp(argv[i], "--start-hidden") == 0 || strcmp(argv[i], "start-hidden") == 0)
+            start_hidden = true;
+    }
     argc = 1;
 
     if(geteuid() == 0) {
@@ -4628,7 +4785,7 @@ int main(int argc, char **argv) {
         save_config(config);
     }
 
-    if(config.main_config.use_new_ui)
+    if(config.main_config.use_new_ui && !start_hidden)
         startup_new_ui(launched_by_daemon_opt);
 
     char app_id[] = "com.dec05eba.gpu_screen_recorder";

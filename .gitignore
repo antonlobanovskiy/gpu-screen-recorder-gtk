@@ -12,3 +12,4 @@ external/wlr-export-dmabuf-unstable-v1-protocol.c
 .clangd/
 build/
 gpu-screen-recorder-gtk
+__pycache__/

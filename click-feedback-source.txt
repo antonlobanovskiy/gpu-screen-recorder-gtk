@@ -1,0 +1,12 @@
+Mouse_Click_2 by Mediasaur
+Source: https://freesound.org/people/Mediasaur/sounds/788934/
+License: CC0 1.0 Universal
+License URL: https://creativecommons.org/publicdomain/zero/1.0/
+Retrieved: 2026-07-18
+
+The distributed click-feedback.wav was trimmed to the initial switch press,
+resampled to 48 kHz mono PCM, high-passed at 80 Hz, low-passed at 4.2 kHz, and
+faded over its final 20 ms. Its duration is approximately 72 ms.
+
+SHA-256 (click-feedback.wav):
+5b68de785eaa1d72127c5326f243014cea9a31bcb313386accf3b602ea1f368d

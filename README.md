@@ -1,39 +1,97 @@
-![](https://dec05eba.com/images/gpu_screen_recorder_logo_small.png)
+# GPU Screen Recorder GTK: GNOME Workflow Fork
 
-# GPU Screen Recorder GTK
-GTK frontend for [GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/).\
-There is a new alternative UI for GPU Screen Recorder in the style of ShadowPlay available here: [GPU Screen Recorder UI](https://git.dec05eba.com/gpu-screen-recorder-ui/).
+> [!IMPORTANT]
+> This is an unofficial, independently maintained fork. It is not affiliated
+> with or endorsed by GPU Screen Recorder's original author. For the official
+> project, visit [git.dec05eba.com](https://git.dec05eba.com/gpu-screen-recorder-gtk/).
 
-## Notes
-The program has to be launched from your application launcher or hotkeys may not work properly in your Wayland compositor (this is the case with GNOME).
+This fork preserves the complete upstream history and extends GPU Screen
+Recorder GTK 5.8.0 with a persistent GNOME tray workflow and optional click
+feedback for ordinary recordings.
 
-## Deprecation
-This project is no longer being developed as it has been superseded by [GPU Screen Recorder UI](https://git.dec05eba.com/gpu-screen-recorder-ui/) which has more features. This project will remain available until GPU Screen Recorder UI can run as a regular window, just like GPU Screen Recorder GTK does.\
-The `com.dec05eba.gpu_screen_recorder.appdata.xml` file has been moved to the [AppData](https://git.dec05eba.com/gpu-screen-recorder-appdata/) repository.
+## Fork Additions
 
-# Installation
-If you are using an Arch Linux based distro then you can find gpu screen recorder gtk on aur under the name gpu-screen-recorder-gtk (`yay -S gpu-screen-recorder-gtk`).\
-If you are running another distro then you can run `sudo ./install.sh`, but you need to manually install the dependencies, as described below.\
-You can also install gpu screen recorder from [flathub](https://flathub.org/apps/details/com.dec05eba.gpu_screen_recorder) which includes this UI.
+- Start, pause, resume, and stop recording from the AppIndicator menu.
+- Close the window to the tray and use the tray's **Exit** action to quit.
+- Start in the tray with `--start-hidden`.
+- Show an optional click-through pulse at the pointer while recording.
+- Play an optional quiet physical mouse-click sample when desktop audio is
+  recorded.
+- Stop click feedback while recording is paused or stopped.
+- Persist click pulse and sound settings in the existing application config.
 
-# Dependencies
-GPU Screen Recorder GTK uses meson build system so you need to install `meson` to build GPU Screen Recorder GTK.
+See [CUSTOM.md](CUSTOM.md) for behavior, limitations, helper installation, and
+security implications.
 
-## Build dependencies
-These are the dependencies needed to build GPU Screen Recorder GTK:
+## Requirements
 
-* gtk3
-* libx11
-* ayatana-appindicator3-0.1
-* desktop-file-utils
+The frontend requires:
 
-## Runtime dependencies
-There are also additional dependencies needed at runtime:
+- GTK 3
+- X11 libraries
+- Ayatana AppIndicator 3
+- [GPU Screen Recorder](https://github.com/antonlobanovskiy/gpu-screen-recorder)
 
-* [GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/)
+GNOME also needs an AppIndicator extension for the tray icon. The click overlay
+is implemented as a click-through Xwayland window and is intended for
+full-monitor recording.
 
-# Reporting bugs, contributing patches, questions or donation
-See [https://git.dec05eba.com/?p=about](https://git.dec05eba.com/?p=about).
+## Build
 
-# Screenshots
-![](https://www.dec05eba.com/images/gpu-screen-recorder.png)
+```sh
+meson setup build --prefix=/usr --buildtype=release -Dstrip=true
+meson compile -C build
+sudo meson install -C build
+```
+
+The deprecated upstream `sudo ./install.sh` flow remains available. Install the
+optional host click-feedback helper separately:
+
+```sh
+./install-click-feedback.sh
+```
+
+Uninstall the helper with:
+
+```sh
+./install-click-feedback.sh --uninstall
+```
+
+The helper needs Python 3, PyGObject GTK 3, pycairo, PipeWire's `pw-play`, an
+Xwayland display, and read access to `/dev/input/mice`.
+
+## Security
+
+The helper opens `/dev/input/mice` read-only for the graphical session. Many
+distributions grant this through membership in the `input` group, but that group
+usually permits reading keyboard devices too. This increases the impact of any
+process running as your user and must be an explicit local decision. Prefer a
+device-specific ACL or udev/logind policy if your distribution supports one.
+
+The helper reads only the aggregate mouse device, ignores movement, and does not
+open keyboard event devices. See [SECURITY.md](SECURITY.md) for reporting and
+the full trust boundary.
+
+## Scope
+
+Click feedback applies to ordinary recordings only, not replay or streaming.
+The sound is captured only when the selected audio inputs include the desktop
+output. A window-only portal capture may omit the pulse overlay.
+
+The related source and packaging repositories are:
+
+- [Recorder engine fork](https://github.com/antonlobanovskiy/gpu-screen-recorder)
+- [Flatpak packaging fork](https://github.com/antonlobanovskiy/com.dec05eba.gpu_screen_recorder)
+
+Report fork-specific issues in this repository, not to the upstream author.
+
+## Attribution And License
+
+GPU Screen Recorder GTK was created by
+[dec05eba](https://git.dec05eba.com/?p=about). This fork is based on upstream
+commit `9bb8e0e916a1434b87d2ad7822e3ed162c09790f` and was modified by Tony
+Lobanovskiy in 2026. The original project and fork modifications are distributed
+under `GPL-3.0-only`; see [LICENSE](LICENSE).
+
+The click sample is a processed CC0 recording by Mediasaur. Its provenance and
+license are documented in [click-feedback-source.txt](click-feedback-source.txt).

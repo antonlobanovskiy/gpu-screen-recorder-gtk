@@ -1,0 +1,21 @@
+[Unit]
+Description=GPU Screen Recorder click feedback
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/libexec/gpu-screen-recorder-click-feedback
+Restart=on-failure
+RestartSec=3s
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+LockPersonality=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=graphical-session.target

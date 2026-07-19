@@ -41,6 +41,8 @@ struct MainConfig {
     bool show_recording_stopped_notifications = false;
     bool show_recording_saved_notifications = true;
     bool record_cursor = true;
+    bool show_click_pulse = true;
+    bool play_click_sound = false;
     bool hide_window_when_recording = false;
     bool software_encoding_warning_shown = false;
     bool hevc_amd_bug_warning_shown = false;
@@ -328,6 +330,8 @@ static std::map<std::string, ConfigValue> get_config_options(Config &config) {
         {"main.show_recording_stopped_notifications", {CONFIG_TYPE_BOOL, &config.main_config.show_recording_stopped_notifications}},
         {"main.show_recording_saved_notifications", {CONFIG_TYPE_BOOL, &config.main_config.show_recording_saved_notifications}},
         {"main.record_cursor", {CONFIG_TYPE_BOOL, &config.main_config.record_cursor}},
+        {"main.show_click_pulse", {CONFIG_TYPE_BOOL, &config.main_config.show_click_pulse}},
+        {"main.play_click_sound", {CONFIG_TYPE_BOOL, &config.main_config.play_click_sound}},
         {"main.hide_window_when_recording", {CONFIG_TYPE_BOOL, &config.main_config.hide_window_when_recording}},
         {"main.software_encoding_warning_shown", {CONFIG_TYPE_BOOL, &config.main_config.software_encoding_warning_shown}},
         {"main.hevc_amd_bug_warning_shown", {CONFIG_TYPE_BOOL, &config.main_config.hevc_amd_bug_warning_shown}},
